@@ -1,8 +1,6 @@
 # Tailfin privacy policy
 
-_Draft, 2026-12-25. Not published yet. Before it goes on the public page: fill in the date, and have the owner read it. It describes the app as the code stands today; change it whenever what the app sends changes._
-
-**Effective:** (date of publication)
+**Effective:** 2026-12-27
 
 Tailfin is an app for playing music, movies and shows from a media server that you, or someone you know, runs. This policy covers the Tailfin apps for iPhone, iPad, Android and Android TV.
 
