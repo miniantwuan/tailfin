@@ -1,0 +1,307 @@
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/GoogleCastOptionsProvider.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/GoogleCastOptionsProvider.java
+index 8387c5b..8fbe7df 100644
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/GoogleCastOptionsProvider.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/GoogleCastOptionsProvider.java
+@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageManager;
+ 
+ import com.google.android.gms.cast.CastMediaControlIntent;
++import com.google.android.gms.cast.LaunchOptions;
+ import com.google.android.gms.cast.MediaInfo;
+ import com.google.android.gms.cast.MediaMetadata;
+ import com.google.android.gms.cast.MediaStatus;
+@@ -38,6 +39,17 @@ public class GoogleCastOptionsProvider implements OptionsProvider {
+     return appId != null ? appId : CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID;
+   }
+ 
++  // Twuanflix patch: Cast Connect. True (set by the config plugin's androidReceiverCompatible option) lets a
++  // cast open the receiver's Android TV app when it has one. Absent or false: exactly as before.
++  protected boolean isAndroidReceiverCompatible(Context context) {
++    try {
++      PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), PackageManager.GET_META_DATA);
++      return packageInfo.applicationInfo.metaData.getBoolean("com.reactnative.googlecast.ANDROID_RECEIVER_COMPATIBLE", false);
++    } catch (PackageManager.NameNotFoundException | RuntimeException e) {
++      return false;
++    }
++  }
++
+   @Override
+   public CastOptions getCastOptions(Context context) {
+     NotificationOptions notificationOptions =
+@@ -112,10 +124,13 @@ public class GoogleCastOptionsProvider implements OptionsProvider {
+           RNGCExpandedControllerActivity.class.getName())
+         .build();
+ 
+-    return new CastOptions.Builder()
++    CastOptions.Builder builder = new CastOptions.Builder()
+       .setReceiverApplicationId(getReceiverApplicationId(context))
+-      .setCastMediaOptions(mediaOptions)
+-      .build();
++      .setCastMediaOptions(mediaOptions);
++    if (isAndroidReceiverCompatible(context)) {
++      builder.setLaunchOptions(new LaunchOptions.Builder().setAndroidReceiverCompatible(true).build());
++    }
++    return builder.build();
+   }
+ 
+   @Override
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCCastContext.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCCastContext.java
+index 44034b7..cb9340f 100755
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCCastContext.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCCastContext.java
+@@ -21,6 +21,7 @@ import com.facebook.react.bridge.ReadableMap;
+ import com.facebook.react.bridge.WritableMap;
+ import com.facebook.react.common.annotations.VisibleForTesting;
+ import com.facebook.react.modules.core.DeviceEventManagerModule;
++import com.google.android.gms.cast.CredentialsData;
+ import com.google.android.gms.cast.framework.CastContext;
+ import com.google.android.gms.cast.framework.CastStateListener;
+ import com.google.android.gms.cast.framework.IntroductoryOverlay;
+@@ -124,6 +125,30 @@ public class RNGCCastContext
+     });
+   }
+ 
++  // Twuanflix patch: Cast Connect. The string sent with the next launch (and join) request, which the Android
++  // TV app's LaunchRequestChecker reads; null clears it. Resolves false when Cast isn't available.
++  @ReactMethod
++  public void setLaunchCredentialsData(@Nullable final String credentials, final Promise promise) {
++    final ReactApplicationContext context = getReactApplicationContext();
++    context.runOnUiQueueThread(new Runnable() {
++      @Override
++      public void run() {
++        try {
++          CastContext castContext = getSharedInstance(context);
++          if (castContext == null) {
++            promise.resolve(false);
++            return;
++          }
++          castContext.setLaunchCredentialsData(
++            credentials == null ? null : new CredentialsData.Builder().setCredentials(credentials).build());
++          promise.resolve(true);
++        } catch (RuntimeException e) {
++          promise.reject("setLaunchCredentialsData", e);
++        }
++      }
++    });
++  }
++
+   @ReactMethod
+   public void showCastDialog(final Promise promise) {
+     getReactApplicationContext().runOnUiQueueThread(new Runnable() {
+diff --git a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+index aa910d5..d4988a2 100644
+--- a/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
++++ b/node_modules/react-native-google-cast/android/src/main/java/com/reactnative/googlecast/api/RNGCDiscoveryManager.java
+@@ -31,6 +31,7 @@ public class RNGCDiscoveryManager
+   public static final String DEVICES_UPDATED = "GoogleCast:DevicesUpdated";
+ 
+   private boolean mListenersAttached = false;
++  private int mScan = 0;
+ 
+   private MediaRouter.Callback mediaRouterCallback = new MediaRouter.Callback() {
+     @Override
+@@ -110,6 +111,38 @@ public class RNGCDiscoveryManager
+ 
+   @ReactMethod
+   public void startDiscovery(final Promise promise) {
++    // Tailfin: look for devices now (the app's own picker is opening). Without a MediaRouteButton on
++    // screen nothing else asks the media router to look, and the list stayed empty.
++    final ReactApplicationContext context = getReactApplicationContext();
++    context.runOnUiQueueThread(new Runnable() {
++      @Override
++      public void run() {
++        try {
++          CastContext castContext = RNGCCastContext.getSharedInstance(context);
++          if (castContext == null) return;
++          final MediaRouter router = MediaRouter.getInstance(context);
++          final MediaRouteSelector selector = castContext.getMergedSelector();
++          router.addCallback(selector, mediaRouterCallback,
++              MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY | MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN);
++          mListenersAttached = true;
++          sendEvent(DEVICES_UPDATED, getDevices());
++          // An active scan costs battery: back to ordinary discovery after half a minute.
++          final int scan = ++mScan;
++          new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
++            @Override
++            public void run() {
++              if (scan != mScan || !mListenersAttached) return;
++              try {
++                router.removeCallback(mediaRouterCallback);
++                router.addCallback(selector, mediaRouterCallback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
++              } catch (Exception ignored) {
++              }
++            }
++          }, 30000);
++        } catch (Exception ignored) {
++        }
++      }
++    });
+     promise.resolve(null);
+   }
+ 
+@@ -131,7 +164,9 @@ public class RNGCDiscoveryManager
+         if (castContext == null) return;
+ 
+         MediaRouteSelector selector = castContext.getMergedSelector();
+-        MediaRouter.getInstance(context).addCallback(selector, mediaRouterCallback);
++        // Tailfin: ask the media router to look for devices while the app is in front (the default
++        // flags only listen for what something else finds).
++        MediaRouter.getInstance(context).addCallback(selector, mediaRouterCallback, MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+       }
+     });
+     mListenersAttached = true;
+diff --git a/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCCastContext.m b/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCCastContext.m
+index 2f0d63a..e974938 100644
+--- a/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCCastContext.m
++++ b/node_modules/react-native-google-cast/ios/RNGoogleCast/api/RNGCCastContext.m
+@@ -93,6 +93,18 @@ RCT_REMAP_METHOD(showExpandedControls,
+   });
+ }
+ 
++// Twuanflix patch: Cast Connect. The string sent with the next launch request, which the Android TV app's
++// LaunchRequestChecker reads; anything but a string clears it (a null from JS arrives as NSNull).
++RCT_EXPORT_METHOD(setLaunchCredentialsData:(id)credentials
++                  resolver: (RCTPromiseResolveBlock) resolve
++                  rejecter: (RCTPromiseRejectBlock) reject) {
++  dispatch_async(dispatch_get_main_queue(), ^{
++    GCKCredentialsData *data = [credentials isKindOfClass:[NSString class]] ? [[GCKCredentialsData alloc] initWithCredentials:(NSString *)credentials] : nil;
++    [GCKCastContext.sharedInstance setLaunchCredentialsData:data];
++    resolve(@(YES));
++  });
++}
++
+ RCT_EXPORT_METHOD(showIntroductoryOverlay:(id)options
+                   resolver: (RCTPromiseResolveBlock) resolve
+                   rejecter: (RCTPromiseRejectBlock) reject) {
+diff --git a/node_modules/react-native-google-cast/lib/commonjs/plugin/withAndroidGoogleCast.js b/node_modules/react-native-google-cast/lib/commonjs/plugin/withAndroidGoogleCast.js
+index 92cf07c..7d36d9c 100644
+--- a/node_modules/react-native-google-cast/lib/commonjs/plugin/withAndroidGoogleCast.js
++++ b/node_modules/react-native-google-cast/lib/commonjs/plugin/withAndroidGoogleCast.js
+@@ -13,6 +13,8 @@ const {
+ } = _configPlugins.AndroidConfig.Manifest;
+ const META_PROVIDER_CLASS = 'com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME';
+ const META_RECEIVER_APP_ID = 'com.reactnative.googlecast.RECEIVER_APPLICATION_ID';
++// Twuanflix patch: Cast Connect; read by GoogleCastOptionsProvider.
++const META_ANDROID_RECEIVER_COMPATIBLE = 'com.reactnative.googlecast.ANDROID_RECEIVER_COMPATIBLE';
+ const MAIN_ACTIVITY_LANGUAGES = {
+   java: {
+     code: 'RNGCCastContext.getSharedInstance(this)',
+@@ -47,7 +49,8 @@ async function ensureExpandedControllerActivity({
+ }
+ const withAndroidManifestCast = (config, {
+   expandedController,
+-  receiverAppId
++  receiverAppId,
++  androidReceiverCompatible
+ } = {}) => {
+   return (0, _configPlugins.withAndroidManifest)(config, async config_ => {
+     const mainApplication = getMainApplicationOrThrow(config_.modResults);
+@@ -62,6 +65,9 @@ const withAndroidManifestCast = (config, {
+     if (receiverAppId) {
+       addMetaDataItemToMainApplication(mainApplication, META_RECEIVER_APP_ID, receiverAppId);
+     }
++    if (androidReceiverCompatible) {
++      addMetaDataItemToMainApplication(mainApplication, META_ANDROID_RECEIVER_COMPATIBLE, 'true');
++    }
+     return config_;
+   });
+ };
+@@ -98,7 +104,8 @@ const withMainActivityLazyLoading = config => {
+ const withAndroidGoogleCast = (config, props) => {
+   config = withAndroidManifestCast(config, {
+     expandedController: props.expandedController,
+-    receiverAppId: props.receiverAppId
++    receiverAppId: props.receiverAppId,
++    androidReceiverCompatible: props.androidReceiverCompatible
+   });
+   config = withMainActivityLazyLoading(config);
+   config = withProjectBuildGradleVersion(config, {
+diff --git a/node_modules/react-native-google-cast/lib/commonjs/plugin/withGoogleCast.js b/node_modules/react-native-google-cast/lib/commonjs/plugin/withGoogleCast.js
+index 61e5f81..246ee76 100644
+--- a/node_modules/react-native-google-cast/lib/commonjs/plugin/withGoogleCast.js
++++ b/node_modules/react-native-google-cast/lib/commonjs/plugin/withGoogleCast.js
+@@ -14,12 +14,14 @@ const withGoogleCast = (config, _props) => {
+     disableDiscoveryAutostart: props.iosDisableDiscoveryAutostart,
+     expandedController: props.expandedController ?? true,
+     suspendSessionsWhenBackgrounded: props.iosSuspendSessionsWhenBackgrounded,
+-    startDiscoveryAfterFirstTapOnCastButton: props.iosStartDiscoveryAfterFirstTapOnCastButton
++    startDiscoveryAfterFirstTapOnCastButton: props.iosStartDiscoveryAfterFirstTapOnCastButton,
++    androidReceiverCompatible: props.androidReceiverCompatible === true
+   });
+   config = (0, _withAndroidGoogleCast.withAndroidGoogleCast)(config, {
+     receiverAppId: props.androidReceiverAppId ?? props.receiverAppId,
+     expandedController: props.expandedController,
+-    androidPlayServicesCastFrameworkVersion: props.androidPlayServicesCastFrameworkVersion
++    androidPlayServicesCastFrameworkVersion: props.androidPlayServicesCastFrameworkVersion,
++    androidReceiverCompatible: props.androidReceiverCompatible === true
+   });
+   return config;
+ };
+diff --git a/node_modules/react-native-google-cast/lib/commonjs/plugin/withIosGoogleCast.js b/node_modules/react-native-google-cast/lib/commonjs/plugin/withIosGoogleCast.js
+index 682be1c..c3c9d58 100644
+--- a/node_modules/react-native-google-cast/lib/commonjs/plugin/withIosGoogleCast.js
++++ b/node_modules/react-native-google-cast/lib/commonjs/plugin/withIosGoogleCast.js
+@@ -60,7 +60,9 @@ const withIosGoogleCast = (config, props) => {
+     expandedController: props.expandedController,
+     receiverAppId: props.receiverAppId,
+     startDiscoveryAfterFirstTapOnCastButton: props.startDiscoveryAfterFirstTapOnCastButton,
+-    suspendSessionsWhenBackgrounded: props.suspendSessionsWhenBackgrounded
++    suspendSessionsWhenBackgrounded: props.suspendSessionsWhenBackgrounded,
++    // Twuanflix patch: Cast Connect (a cast may open the receiver's Android TV app).
++    androidReceiverCompatible: props.androidReceiverCompatible
+   });
+   return config;
+ };
+@@ -73,14 +75,18 @@ function addGoogleCastAppDelegateDidFinishLaunchingWithOptions(src, {
+   expandedController = false,
+   receiverAppId = null,
+   startDiscoveryAfterFirstTapOnCastButton = true,
+-  suspendSessionsWhenBackgrounded = true
++  suspendSessionsWhenBackgrounded = true,
++  androidReceiverCompatible = false
+ } = {}) {
+   let newSrc = [];
+   newSrc.push(
+   // For extra safety
+   '#if __has_include(<GoogleCast/GoogleCast.h>)',
+   // TODO: This should probably read safely from a static file like the Info.plist
+-  `  NSString *receiverAppID = ${receiverAppId ? `@"${receiverAppId}"` : 'kGCKDefaultMediaReceiverApplicationID'};`, '  GCKDiscoveryCriteria *criteria = [[GCKDiscoveryCriteria alloc] initWithApplicationID:receiverAppID];', '  GCKCastOptions* options = [[GCKCastOptions alloc] initWithDiscoveryCriteria:criteria];', `  options.disableDiscoveryAutostart = ${String(!!disableDiscoveryAutostart)};`, `  options.startDiscoveryAfterFirstTapOnCastButton = ${String(!!startDiscoveryAfterFirstTapOnCastButton)};`, `  options.suspendSessionsWhenBackgrounded = ${String(!!suspendSessionsWhenBackgrounded)};`, '  [GCKCastContext setSharedInstanceWithOptions:options];', `  [GCKCastContext sharedInstance].useDefaultExpandedMediaControls = ${String(!!expandedController)};`, '#endif');
++  `  NSString *receiverAppID = ${receiverAppId ? `@"${receiverAppId}"` : 'kGCKDefaultMediaReceiverApplicationID'};`, '  GCKDiscoveryCriteria *criteria = [[GCKDiscoveryCriteria alloc] initWithApplicationID:receiverAppID];', '  GCKCastOptions* options = [[GCKCastOptions alloc] initWithDiscoveryCriteria:criteria];', `  options.disableDiscoveryAutostart = ${String(!!disableDiscoveryAutostart)};`, `  options.startDiscoveryAfterFirstTapOnCastButton = ${String(!!startDiscoveryAfterFirstTapOnCastButton)};`, `  options.suspendSessionsWhenBackgrounded = ${String(!!suspendSessionsWhenBackgrounded)};`,
++  // Twuanflix patch: Cast Connect. Nothing is added when the option is off (filter(Boolean) below). Not named
++  // launchOptions: that is the app delegate method's own parameter.
++  androidReceiverCompatible && '  GCKLaunchOptions *castLaunchOptions = [[GCKLaunchOptions alloc] init];', androidReceiverCompatible && '  castLaunchOptions.androidReceiverCompatible = YES;', androidReceiverCompatible && '  options.launchOptions = castLaunchOptions;', '  [GCKCastContext setSharedInstanceWithOptions:options];', `  [GCKCastContext sharedInstance].useDefaultExpandedMediaControls = ${String(!!expandedController)};`, '#endif');
+   newSrc = newSrc.filter(Boolean);
+   return (0, _generateCode.mergeContents)({
+     tag: 'react-native-google-cast-didFinishLaunchingWithOptions',
+@@ -120,12 +126,16 @@ function addSwiftGoogleCastAppDelegateDidFinishLaunchingWithOptions(src, {
+   expandedController = false,
+   receiverAppId = null,
+   startDiscoveryAfterFirstTapOnCastButton = true,
+-  suspendSessionsWhenBackgrounded = true
++  suspendSessionsWhenBackgrounded = true,
++  androidReceiverCompatible = false
+ } = {}) {
+   let newSrc = [];
+   newSrc.push(
+   // For extra safety
+-  '#if canImport(GoogleCast) && os(iOS)', `    let receiverAppID = ${receiverAppId ? `"${receiverAppId}"` : 'kGCKDefaultMediaReceiverApplicationID'}`, '    let criteria = GCKDiscoveryCriteria(applicationID: receiverAppID)', '    let options = GCKCastOptions(discoveryCriteria: criteria)', `    options.disableDiscoveryAutostart = ${String(!!disableDiscoveryAutostart)}`, `    options.startDiscoveryAfterFirstTapOnCastButton = ${String(!!startDiscoveryAfterFirstTapOnCastButton)}`, `    options.suspendSessionsWhenBackgrounded = ${String(!!suspendSessionsWhenBackgrounded)}`, '    GCKCastContext.setSharedInstanceWith(options)', `    GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = ${String(!!expandedController)}`, '#endif');
++  '#if canImport(GoogleCast) && os(iOS)', `    let receiverAppID = ${receiverAppId ? `"${receiverAppId}"` : 'kGCKDefaultMediaReceiverApplicationID'}`, '    let criteria = GCKDiscoveryCriteria(applicationID: receiverAppID)', '    let options = GCKCastOptions(discoveryCriteria: criteria)', `    options.disableDiscoveryAutostart = ${String(!!disableDiscoveryAutostart)}`, `    options.startDiscoveryAfterFirstTapOnCastButton = ${String(!!startDiscoveryAfterFirstTapOnCastButton)}`, `    options.suspendSessionsWhenBackgrounded = ${String(!!suspendSessionsWhenBackgrounded)}`,
++  // Twuanflix patch: Cast Connect. Nothing is added when the option is off (filter(Boolean) below). Not named
++  // launchOptions: that is the app delegate method's own parameter.
++  androidReceiverCompatible && '    let castLaunchOptions = GCKLaunchOptions()', androidReceiverCompatible && '    castLaunchOptions.androidReceiverCompatible = true', androidReceiverCompatible && '    options.launchOptions = castLaunchOptions', '    GCKCastContext.setSharedInstanceWith(options)', `    GCKCastContext.sharedInstance().useDefaultExpandedMediaControls = ${String(!!expandedController)}`, '#endif');
+   newSrc = newSrc.filter(Boolean);
+   return (0, _generateCode.mergeContents)({
+     tag: 'react-native-google-cast-didFinishLaunchingWithOptions',
+diff --git a/node_modules/react-native-google-cast/react-native-google-cast.podspec b/node_modules/react-native-google-cast/react-native-google-cast.podspec
+index d44db3e..93e6711 100644
+--- a/node_modules/react-native-google-cast/react-native-google-cast.podspec
++++ b/node_modules/react-native-google-cast/react-native-google-cast.podspec
+@@ -19,7 +19,7 @@ Pod::Spec.new do |s|
+ 
+   s.source_files = 'ios/RNGoogleCast/**/*.{h,m}'
+ 
+-  s.dependency 'google-cast-sdk'
++  s.dependency 'google-cast-sdk', '4.8.6'
+   s.dependency 'PromisesObjC'
+   s.dependency 'React'
+ end

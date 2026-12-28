@@ -1,0 +1,714 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+index 6c81fce..3d3912d 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -1105,6 +1105,12 @@ class AudioModule : Module() {
+         }
+       }
+ 
++      Function("updateLockScreenOptions") { ref: AudioPlaylist, options: AudioLockScreenOptions? ->
++        runOnMain {
++          ref.updateLockScreenOptions(options)
++        }
++      }
++
+       Function("clearLockScreenControls") { ref: AudioPlaylist ->
+         runOnMain {
+           ref.clearLockScreenControls()
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
+index bf3f9c5..9751c05 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioPlaylist.kt
+@@ -16,6 +16,7 @@ import java.lang.ref.WeakReference
+ 
+ private const val PLAYLIST_STATUS_UPDATE = "playlistStatusUpdate"
+ private const val TRACK_CHANGED = "trackChanged"
++private const val LOCK_SCREEN_COMMAND = "lockScreenCommand"
+ 
+ @UnstableApi
+ class AudioPlaylist(
+@@ -137,6 +138,10 @@ class AudioPlaylist(
+     next()
+   }
+ 
++  override fun onLockScreenCommand(command: String) {
++    emit(LOCK_SCREEN_COMMAND, mapOf("command" to command))
++  }
++
+   override fun previousTrack() {
+     previous()
+   }
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecords.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecords.kt
+index b6b3b73..66ef318 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecords.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecords.kt
+@@ -116,7 +116,10 @@ class AudioLockScreenOptions(
+   @Field val showPreviousTrack: Boolean = false,
+   @Field val isLiveStream: Boolean? = null,
+   @Field val seekForwardIntervalSeconds: Double = 10.0,
+-  @Field val seekBackwardIntervalSeconds: Double = 10.0
++  @Field val seekBackwardIntervalSeconds: Double = 10.0,
++  // Twuanflix: optional shuffle / repeat buttons. null hides the button.
++  @Field val shuffleButton: String? = null, // "on" | "off"
++  @Field val repeatButton: String? = null // "none" | "all" | "single"
+ ) : Record
+ 
+ enum class InterruptionMode(val value: String) : Enumerable {
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/LockScreenPlayable.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/LockScreenPlayable.kt
+index 7ac4a57..4d13e94 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/LockScreenPlayable.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/LockScreenPlayable.kt
+@@ -69,6 +69,21 @@ interface LockScreenPlayable : Playable {
+     }
+   }
+ 
++  // Twuanflix: a shuffle / repeat button was pressed on the lock screen or notification.
++  fun onLockScreenCommand(command: String) = Unit
++
++  // Twuanflix: change the lock screen buttons without rebuilding the media session.
++  fun updateLockScreenOptions(options: AudioLockScreenOptions?) {
++    if (!isActiveForLockScreen) {
++      return
++    }
++    this.lockScreenOptions = options
++    val serviceBinder = serviceConnection.playbackServiceBinder
++    if (serviceBinder != null && serviceConnection.bindingState == ServiceBindingState.BOUND) {
++      serviceBinder.service.updatePlayableOptions(this, options)
++    }
++  }
++
+   fun clearLockScreenControls() {
+     if (isActiveForLockScreen) {
+       isActiveForLockScreen = false
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/Playable.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/Playable.kt
+index 929df65..1ef6c52 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/Playable.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/Playable.kt
+@@ -36,9 +36,16 @@ interface Playable {
+   val isPlaying: Boolean get() = player.isPlaying
+   val volume: Float get() = player.volume
+ 
+-  fun play() = player.play()
++  fun play() {
++    // After a playback error (e.g. the stream dropped) the player is idle and play() alone does
++    // nothing until the app restarts. prepare() retries the current item from the same position.
++    if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
++      player.prepare()
++    }
++    player.play()
++  }
+ 
+-  fun requestPlay() = onPlayRequest?.invoke() ?: player.play()
++  fun requestPlay() = onPlayRequest?.invoke() ?: play()
+ 
+   fun pause() = player.pause()
+ 
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+index 53c36f7..30b859d 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+@@ -94,6 +94,8 @@ class AudioControlsService : MediaSessionService() {
+         ACTION_SEEK_BACKWARD -> seekBackward()
+         ACTION_NEXT_TRACK -> nextTrack()
+         ACTION_PREVIOUS_TRACK -> previousTrack()
++        ACTION_TOGGLE_SHUFFLE -> lockScreenCommand("shuffle")
++        ACTION_CYCLE_REPEAT -> lockScreenCommand("repeat")
+       }
+     }
+ 
+@@ -354,6 +356,40 @@ class AudioControlsService : MediaSessionService() {
+       )
+     }
+ 
++    // Twuanflix: shuffle and repeat, shown as extra buttons by Android 13+ media controls.
++    currentOptions?.shuffleButton?.let { state ->
++      mediaButtons.add(
++        CommandButton.Builder(if (state == "on") CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF)
++          .setDisplayName(if (state == "on") "Shuffle on" else "Shuffle off")
++          .setEnabled(true)
++          .setSessionCommand(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
++          .setSlots(CommandButton.SLOT_OVERFLOW)
++          .build()
++      )
++    }
++    currentOptions?.repeatButton?.let { state ->
++      mediaButtons.add(
++        CommandButton.Builder(
++          when (state) {
++            "all" -> CommandButton.ICON_REPEAT_ALL
++            "single" -> CommandButton.ICON_REPEAT_ONE
++            else -> CommandButton.ICON_REPEAT_OFF
++          }
++        )
++          .setDisplayName(
++            when (state) {
++              "all" -> "Repeat all"
++              "single" -> "Repeat one"
++              else -> "Repeat off"
++            }
++          )
++          .setEnabled(true)
++          .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
++          .setSlots(CommandButton.SLOT_OVERFLOW)
++          .build()
++      )
++    }
++
+     session.setCustomLayout(mediaButtons)
+     session.setMediaButtonPreferences(mediaButtons)
+   }
+@@ -579,6 +615,20 @@ class AudioControlsService : MediaSessionService() {
+     currentPlayable?.takeIf { it.supportsNextTrack }?.nextTrack()
+   }
+ 
++  // Twuanflix: pass shuffle / repeat presses to the app, which owns that state.
++  fun lockScreenCommand(command: String) {
++    currentPlayable?.onLockScreenCommand(command)
++  }
++
++  // Twuanflix: new button states (e.g. shuffle turned on) without rebuilding the session.
++  fun updatePlayableOptions(playable: LockScreenPlayable, options: AudioLockScreenOptions?) {
++    if (playable != currentPlayable) {
++      return
++    }
++    currentOptions = options
++    updateSessionCustomLayout(playable.player.isPlaying)
++  }
++
+   fun previousTrack() {
+     currentPlayable?.takeIf { it.supportsPreviousTrack }?.previousTrack()
+   }
+@@ -693,5 +743,7 @@ class AudioControlsService : MediaSessionService() {
+     const val ACTION_SEEK_BACKWARD = "expo.modules.audio.action.SEEK_BACKWARD"
+     const val ACTION_NEXT_TRACK = "expo.modules.audio.action.NEXT_TRACK"
+     const val ACTION_PREVIOUS_TRACK = "expo.modules.audio.action.PREVIOUS_TRACK"
++    const val ACTION_TOGGLE_SHUFFLE = "expo.modules.audio.action.TOGGLE_SHUFFLE"
++    const val ACTION_CYCLE_REPEAT = "expo.modules.audio.action.CYCLE_REPEAT"
+   }
+ }
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioMediaSessionCallback.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioMediaSessionCallback.kt
+index ee83be1..18cb7af 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioMediaSessionCallback.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioMediaSessionCallback.kt
+@@ -38,6 +38,8 @@ class AudioMediaSessionCallback(
+       val availableSessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+         .add(SessionCommand(AudioControlsService.ACTION_SEEK_BACKWARD, Bundle.EMPTY))
+         .add(SessionCommand(AudioControlsService.ACTION_SEEK_FORWARD, Bundle.EMPTY))
++        .add(SessionCommand(AudioControlsService.ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
++        .add(SessionCommand(AudioControlsService.ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+         .apply {
+           if (service.supportsPreviousTrack()) {
+             add(SessionCommand(AudioControlsService.ACTION_PREVIOUS_TRACK, Bundle.EMPTY))
+@@ -80,6 +82,14 @@ class AudioMediaSessionCallback(
+         service.previousTrack()
+         Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+       }
++      AudioControlsService.ACTION_TOGGLE_SHUFFLE -> {
++        service.lockScreenCommand("shuffle")
++        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
++      }
++      AudioControlsService.ACTION_CYCLE_REPEAT -> {
++        service.lockScreenCommand("repeat")
++        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
++      }
+       else -> super.onCustomCommand(session, controller, command, args)
+     }
+   }
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
+index 18203a3..6a7ae2d 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/MetadataInjectingPlayer.kt
+@@ -3,10 +3,21 @@ package expo.modules.audio.service
+ import android.os.Handler
+ import android.os.Looper
+ import androidx.core.net.toUri
++import androidx.media3.common.AudioAttributes
++import androidx.media3.common.DeviceInfo
+ import androidx.media3.common.FlagSet
+ import androidx.media3.common.ForwardingPlayer
++import androidx.media3.common.MediaItem
+ import androidx.media3.common.MediaMetadata
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.PlaybackParameters
+ import androidx.media3.common.Player
++import androidx.media3.common.Timeline
++import androidx.media3.common.TrackSelectionParameters
++import androidx.media3.common.Tracks
++import androidx.media3.common.VideoSize
++import androidx.media3.common.text.Cue
++import androidx.media3.common.text.CueGroup
+ import androidx.media3.common.util.UnstableApi
+ import expo.modules.audio.Metadata
+ import java.util.IdentityHashMap
+@@ -79,9 +90,15 @@ internal class MetadataInjectingPlayer(
+     }
+   }
+ 
++  // Twuanflix: every callback is forwarded by hand. Upstream wrote `Player.Listener by listener`, but
++  // Kotlin's `by` does not delegate a Java interface's default methods, and Player.Listener has nothing
++  // else: only the two overrides below ever reached the media session. It never heard that the playlist
++  // had changed, so its controllers kept the song count from when the lock-screen session was built,
++  // and the app crashed ("Invalid PlayerInfo update") as soon as a song added after that became current.
++  @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+   private inner class MetadataForwardingListener(
+     private val listener: Player.Listener
+-  ) : Player.Listener by listener {
++  ) : Player.Listener {
+     override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+       listener.onMediaMetadataChanged(this@MetadataInjectingPlayer.mediaMetadata)
+     }
+@@ -89,5 +106,98 @@ internal class MetadataInjectingPlayer(
+     override fun onEvents(player: Player, events: Player.Events) {
+       listener.onEvents(this@MetadataInjectingPlayer, events)
+     }
++
++    override fun onTimelineChanged(timeline: Timeline, reason: Int) =
++      listener.onTimelineChanged(timeline, reason)
++
++    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) =
++      listener.onMediaItemTransition(mediaItem, reason)
++
++    override fun onTracksChanged(tracks: Tracks) = listener.onTracksChanged(tracks)
++
++    override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) =
++      listener.onPlaylistMetadataChanged(mediaMetadata)
++
++    override fun onIsLoadingChanged(isLoading: Boolean) = listener.onIsLoadingChanged(isLoading)
++
++    override fun onLoadingChanged(isLoading: Boolean) = listener.onLoadingChanged(isLoading)
++
++    override fun onAvailableCommandsChanged(availableCommands: Player.Commands) =
++      listener.onAvailableCommandsChanged(availableCommands)
++
++    override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) =
++      listener.onTrackSelectionParametersChanged(parameters)
++
++    override fun onPlayerStateChanged(playWhenReady: Boolean, playbackState: Int) =
++      listener.onPlayerStateChanged(playWhenReady, playbackState)
++
++    override fun onPlaybackStateChanged(playbackState: Int) =
++      listener.onPlaybackStateChanged(playbackState)
++
++    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) =
++      listener.onPlayWhenReadyChanged(playWhenReady, reason)
++
++    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) =
++      listener.onPlaybackSuppressionReasonChanged(playbackSuppressionReason)
++
++    override fun onIsPlayingChanged(isPlaying: Boolean) = listener.onIsPlayingChanged(isPlaying)
++
++    override fun onRepeatModeChanged(repeatMode: Int) = listener.onRepeatModeChanged(repeatMode)
++
++    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) =
++      listener.onShuffleModeEnabledChanged(shuffleModeEnabled)
++
++    override fun onPlayerError(error: PlaybackException) = listener.onPlayerError(error)
++
++    override fun onPlayerErrorChanged(error: PlaybackException?) = listener.onPlayerErrorChanged(error)
++
++    override fun onPositionDiscontinuity(reason: Int) = listener.onPositionDiscontinuity(reason)
++
++    override fun onPositionDiscontinuity(
++      oldPosition: Player.PositionInfo,
++      newPosition: Player.PositionInfo,
++      reason: Int
++    ) = listener.onPositionDiscontinuity(oldPosition, newPosition, reason)
++
++    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
++      listener.onPlaybackParametersChanged(playbackParameters)
++
++    override fun onSeekBackIncrementChanged(seekBackIncrementMs: Long) =
++      listener.onSeekBackIncrementChanged(seekBackIncrementMs)
++
++    override fun onSeekForwardIncrementChanged(seekForwardIncrementMs: Long) =
++      listener.onSeekForwardIncrementChanged(seekForwardIncrementMs)
++
++    override fun onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs: Long) =
++      listener.onMaxSeekToPreviousPositionChanged(maxSeekToPreviousPositionMs)
++
++    override fun onAudioSessionIdChanged(audioSessionId: Int) =
++      listener.onAudioSessionIdChanged(audioSessionId)
++
++    override fun onAudioAttributesChanged(audioAttributes: AudioAttributes) =
++      listener.onAudioAttributesChanged(audioAttributes)
++
++    override fun onVolumeChanged(volume: Float) = listener.onVolumeChanged(volume)
++
++    override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) =
++      listener.onSkipSilenceEnabledChanged(skipSilenceEnabled)
++
++    override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) = listener.onDeviceInfoChanged(deviceInfo)
++
++    override fun onDeviceVolumeChanged(volume: Int, muted: Boolean) =
++      listener.onDeviceVolumeChanged(volume, muted)
++
++    override fun onVideoSizeChanged(videoSize: VideoSize) = listener.onVideoSizeChanged(videoSize)
++
++    override fun onSurfaceSizeChanged(width: Int, height: Int) =
++      listener.onSurfaceSizeChanged(width, height)
++
++    override fun onRenderedFirstFrame() = listener.onRenderedFirstFrame()
++
++    override fun onCues(cues: List<Cue>) = listener.onCues(cues)
++
++    override fun onCues(cueGroup: CueGroup) = listener.onCues(cueGroup)
++
++    override fun onMetadata(metadata: androidx.media3.common.Metadata) = listener.onMetadata(metadata)
+   }
+ }
+diff --git a/node_modules/expo-audio/ios/AudioModule.swift b/node_modules/expo-audio/ios/AudioModule.swift
+index 42ce9e8..4adc0b1 100644
+--- a/node_modules/expo-audio/ios/AudioModule.swift
++++ b/node_modules/expo-audio/ios/AudioModule.swift
+@@ -31,6 +31,18 @@ public class AudioModule: Module {
+       #endif
+ 
+       setupInterruptionHandling()
++
++      // Lock screen / Control Center / headset Play: set up the session the same way as a play from JS.
++      MediaController.shared.prepareForPlayback = { [weak self] start in
++        guard let self else {
++          start()
++          return
++        }
++        self.sessionQueue.async {
++          self.prepareSessionForPlayback()
++          DispatchQueue.main.async(execute: start)
++        }
++      }
+     }
+ 
+     AsyncFunction("setAudioModeAsync") { (mode: AudioMode) in
+@@ -385,8 +397,12 @@ public class AudioModule: Module {
+         guard self.canStartPlayback() else {
+           return
+         }
++        // Activate before playing (not after, asynchronously), and always: after another app took the
++        // session, the cached `sessionIsActive` can't be trusted.
++        self.sessionQueue.sync {
++          self.prepareSessionForPlayback()
++        }
+         playlist.play(at: playlist.currentRate)
+-        self.activateSession()
+       }
+ 
+       Function("pause") { playlist in
+@@ -670,7 +686,10 @@ public class AudioModule: Module {
+     playerVolumes.removeAll()
+ 
+     registry.allPlayables.forEach { playable in
+-      if playable.isPlaying {
++      // AVPlayer pauses itself on interruptions too, possibly before this runs, so a playlist that was
++      // meant to be playing counts as interrupted even if it already reads as paused.
++      let playlistWantsToPlay = (playable as? AudioPlaylist)?.wantsToPlay ?? false
++      if playable.isPlaying || playlistWantsToPlay {
+         interruptedPlayers.insert(playable.id)
+         switch interruptionMode {
+         case .duckOthers:
+@@ -692,16 +711,78 @@ public class AudioModule: Module {
+   }
+ 
+   private func handleInterruptionEnded(with options: AVAudioSession.InterruptionOptions) {
+-    sessionQueue.async { [weak self] in
+-      guard let self, self.audioEnabled.withLock({ $0 }), self.applySessionActive(true) else {
++    DispatchQueue.main.async { [weak self] in
++      guard let self else {
++        return
++      }
++      var hasSomethingToResume = !self.interruptedPlayers.isEmpty
++      #if os(iOS)
++      hasSomethingToResume = hasSomethingToResume || !self.registry.allRecorders.isEmpty
++      #endif
++
++      // Without `.shouldResume` (or with nothing to resume) stay paused and leave the session inactive:
++      // holding a silent, non-mixable session in the background only fights the other app. The next
++      // play activates it again.
++      guard options.contains(.shouldResume), hasSomethingToResume else {
++        self.restoreDuckedVolumes()
++        self.interruptedPlayers.removeAll()
++        self.playerVolumes.removeAll()
+         return
+       }
+-      if options.contains(.shouldResume) {
+-        self.resumeInterruptedPlayers()
++
++      self.sessionQueue.async {
++        guard self.audioEnabled.withLock({ $0 }), self.applySessionActive(true) else {
++          return
++        }
++        DispatchQueue.main.async {
++          self.resumeInterruptedPlayers()
++        }
+       }
+     }
+   }
+ 
++  private func restoreDuckedVolumes() {
++    registry.allPlayables.forEach { playable in
++      if let originalVolume = playerVolumes[playable.id] {
++        playable.volume = originalVolume
++      }
++    }
++  }
++
++  /**
++   * Runs on `sessionQueue` before playback starts: puts our audio mode back if something else in the app
++   * (expo-video sets `.moviePlayback` and `.mixWithOthers` on the shared session) changed it, then
++   * activates the session.
++   */
++  private func prepareSessionForPlayback() {
++    guard audioEnabled.withLock({ $0 }) else {
++      return
++    }
++    if let mode = lastConfiguredMode, sessionDiffers(from: mode) {
++      do {
++        try setAudioMode(mode: mode)
++      } catch {
++        log.warn("[expo-audio] Failed to restore the audio mode before playback: \(error.localizedDescription)")
++      }
++    }
++    applySessionActive(true)
++  }
++
++  private func sessionDiffers(from mode: AudioMode) -> Bool {
++    let session = AVAudioSession.sharedInstance()
++    let expectedCategory: AVAudioSession.Category
++    if !mode.playsInSilentMode {
++      expectedCategory = mode.interruptionMode.preventsMixing ? .soloAmbient : .ambient
++    } else {
++      expectedCategory = mode.allowsRecording ? .playAndRecord : .playback
++    }
++    if session.category != expectedCategory || session.categoryOptions != sessionOptions {
++      return true
++    }
++    // setAudioMode only sets the mode (.default) when there are no category options.
++    return sessionOptions.isEmpty && session.mode != .default
++  }
++
+   @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
+     guard let userInfo = notification.userInfo,
+       let reasonRaw = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
+@@ -731,6 +812,15 @@ public class AudioModule: Module {
+       }
+       player.handleMediaServicesReset()
+     }
++
++    // Playlists too (upstream only rebuilt single players, leaving a playlist dead until the app restarted).
++    // Queued after the session reconfiguration above, which runs on the same serial queue.
++    let playlists = Array(registry.allPlaylists.values)
++    sessionQueue.async {
++      DispatchQueue.main.async {
++        playlists.forEach { $0.handleMediaServicesReset() }
++      }
++    }
+   }
+ 
+   private func reconfigureAudioSession() {
+diff --git a/node_modules/expo-audio/ios/AudioPlaylist.swift b/node_modules/expo-audio/ios/AudioPlaylist.swift
+index 38e158f..ff3fd2b 100644
+--- a/node_modules/expo-audio/ios/AudioPlaylist.swift
++++ b/node_modules/expo-audio/ios/AudioPlaylist.swift
+@@ -17,6 +17,12 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+ 
+   var loopMode: LoopMode = .none
+   var wasPlaying = false
++  /**
++   * Playback was started and not paused by the user (or by a pause the app asked for). Stays true when
++   * AVPlayer pauses on its own, e.g. when another app's audio interrupts it, so an interruption that
++   * ends with `.shouldResume` knows to resume even if AVPlayer paused before the module saw it.
++   */
++  private(set) var wantsToPlay = false
+ 
+   private(set) var sources: [AudioSource] = []
+ 
+@@ -95,6 +101,8 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+   }
+ 
+   func play(at rate: Float) {
++    wantsToPlay = true
++    reloadFailedItemIfNeeded()
+     registerTimeObserver()
+     ref.playImmediately(atRate: rate)
+ 
+@@ -104,6 +112,7 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+   }
+ 
+   func pause() {
++    wantsToPlay = false
+     ref.pause()
+ 
+     if isActiveForLockScreen {
+@@ -230,6 +239,7 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+   }
+ 
+   func clear() {
++    wantsToPlay = false
+     ref.pause()
+     ref.removeAllItems()
+     sources.removeAll()
+@@ -331,10 +341,27 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+         }
+         if status == .readyToPlay {
+           self.updateStatus(with: ["isLoaded": true])
++        } else if status == .failed {
++          self.updateStatus(with: ["error": self.ref.currentItem?.error?.localizedDescription ?? "Unknown error"])
+         }
+       }
+       .store(in: &cancellables)
+ 
++    // Report every play/pause/buffering change, including the ones AVPlayer makes by itself (another
++    // app's audio interrupting, a stall). Without this, JS only heard about them through the periodic
++    // time observer and could keep showing "playing" while the player was paused.
++    ref.publisher(for: \.timeControlStatus)
++      .removeDuplicates()
++      .dropFirst()
++      .receive(on: DispatchQueue.main)
++      .sink { [weak self] _ in
++        guard let self else {
++          return
++        }
++        self.updateStatus(with: [:])
++      }
++      .store(in: &cancellables)
++
+     ref.publisher(for: \.currentItem)
+       .sink { [weak self] _ in
+         guard let self else {
+@@ -378,6 +405,7 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+ 
+       case .none:
+         if isLastTrack {
++          self.wantsToPlay = false
+           self.updateStatus(with: [
+             "playing": false,
+             "didJustFinish": true
+@@ -403,6 +431,77 @@ public class AudioPlaylist: SharedRef<AVQueuePlayer>, Playable, LockScreenPlayab
+     }
+   }
+ 
++  /**
++   * A song that failed (e.g. its stream dropped while paused) can't play again in AVPlayer: recreate it
++   * and the songs after it, at the same moment, so Play works instead of doing nothing.
++   */
++  private func reloadFailedItemIfNeeded() {
++    guard let item = ref.currentItem, item.status == .failed else {
++      return
++    }
++    let index = currentTrackIndex
++    let time = item.currentTime()
++    // Only a stream with a known length can be resumed mid-way. A live transcode (indefinite length)
++    // ignores byte ranges, so a seek there plays the start of the song with the clock at the old moment.
++    let canSeek = item.duration.isNumeric && time.isValid && time.seconds > 0
++    rebuildPlaylist(startingAt: index)
++    if canSeek {
++      ref.seek(to: time)
++    }
++  }
++
++  /**
++   * After a media services reset every AVFoundation object is invalid: replace the queue player and its
++   * items, put the current song back at the same moment, and resume if it was meant to be playing.
++   */
++  func handleMediaServicesReset() {
++    let index = currentTrackIndex
++    // See reloadFailedItemIfNeeded: only seek back into a stream with a known length.
++    let savedTime = duration > 0 ? currentTime : 0
++    let shouldResume = wantsToPlay || isPlaying
++    let rate = currentRate > 0 ? currentRate : 1.0
++
++    if let timeToken {
++      ref.removeTimeObserver(timeToken)
++      self.timeToken = nil
++    }
++    cancellables.removeAll()
++    ref.pause()
++    ref.removeAllItems()
++
++    ref = AVQueuePlayer()
++    ref.actionAtItemEnd = loopMode == .single ? .pause : .advance
++    setupPublisher()
++    if !sources.isEmpty {
++      previousTrackIndex = index
++      rebuildPlaylist(startingAt: index)
++    }
++
++    ref.publisher(for: \.currentItem?.status)
++      .compactMap { $0 }
++      .filter { $0 == .readyToPlay }
++      .first()
++      .sink { [weak self] _ in
++        guard let self else {
++          return
++        }
++        self.ref.seek(to: CMTime(seconds: savedTime, preferredTimescale: CMTimeScale(NSEC_PER_SEC))) { [weak self] _ in
++          guard let self else {
++            return
++          }
++          if shouldResume {
++            self.play(at: rate)
++          }
++          self.updateStatus(with: ["mediaServicesDidReset": true])
++        }
++      }
++      .store(in: &cancellables)
++
++    if isActiveForLockScreen {
++      MediaController.shared.updateNowPlayingInfo(for: self)
++    }
++  }
++
+   var volume: Float {
+     get { ref.volume }
+     set { ref.volume = newValue }
+diff --git a/node_modules/expo-audio/ios/MediaController.swift b/node_modules/expo-audio/ios/MediaController.swift
+index 9b66e45..f5bb1b3 100644
+--- a/node_modules/expo-audio/ios/MediaController.swift
++++ b/node_modules/expo-audio/ios/MediaController.swift
+@@ -39,6 +39,11 @@ class MediaController {
+   static let shared = MediaController()
+ 
+   private var activePlayable: (any LockScreenPlayable)?
++  /**
++   * Set by AudioModule: restores the audio mode and activates the session (off the main thread), then
++   * calls the given closure on the main thread to start playback.
++   */
++  var prepareForPlayback: ((@escaping () -> Void) -> Void)?
+   private var remoteCommandCenter = MPRemoteCommandCenter.shared()
+   private var nowPlayingInfoCenter = MPNowPlayingInfoCenter.default()
+   private var remoteCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
+@@ -301,7 +306,7 @@ class MediaController {
+         return .commandFailed
+       }
+ 
+-      playable.play(at: Float(playable.currentRate > 0 ? playable.currentRate : 1.0))
++      self?.startPlayback(playable)
+       return .success
+     }
+     remoteCommandTargets.append((remoteCommandCenter.playCommand, playTarget))
+@@ -324,7 +329,7 @@ class MediaController {
+       if playable.isPlaying {
+         playable.pause()
+       } else {
+-        playable.play(at: Float(playable.currentRate > 0 ? playable.currentRate : 1.0))
++        self?.startPlayback(playable)
+       }
+       return .success
+     }
+@@ -412,6 +417,17 @@ class MediaController {
+     remoteCommandCenter.previousTrackCommand.isEnabled = showPreviousTrack
+   }
+ 
++  private func startPlayback(_ playable: any LockScreenPlayable) {
++    let start = {
++      playable.play(at: Float(playable.currentRate > 0 ? playable.currentRate : 1.0))
++    }
++    if let prepareForPlayback {
++      prepareForPlayback(start)
++    } else {
++      start()
++    }
++  }
++
+   private func removeRemoteCommandTargets() {
+     remoteCommandTargets.forEach { command, target in
+       command.removeTarget(target)

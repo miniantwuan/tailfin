@@ -1,0 +1,7 @@
+# Extra beets settings for the librarian (new downloads). Loaded on top of config.yaml with `beet -c`.
+# Unlike the first tidy-up, new albums get their tags written straight away: the rules were
+# approved in the dry run, and unsure matches are still skipped, never guessed.
+import:
+  write: yes
+  incremental: no     # the librarian keeps its own list of what it has handled
+  log: /data/report/librarian-import-log.txt

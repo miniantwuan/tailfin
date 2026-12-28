@@ -1,0 +1,25 @@
+# systemd service for running the Tailfin server directly in an LXC (no Docker).
+# Install: cp server/deploy/twuanflix.service /etc/systemd/system/ && systemctl enable --now twuanflix
+[Unit]
+Description=Tailfin server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=twuanflix
+WorkingDirectory=/opt/twuanflix/server
+Environment=NODE_ENV=production
+Environment=DATA_DIR=/var/lib/twuanflix
+EnvironmentFile=/opt/twuanflix/server/.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning dist/index.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/twuanflix
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

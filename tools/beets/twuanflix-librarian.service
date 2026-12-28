@@ -1,0 +1,16 @@
+[Unit]
+Description=Tailfin librarian: tag newly downloaded music
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/music
+
+[Service]
+Type=oneshot
+# Runs as root inside this unprivileged LXC: the music files belong to root here (uid 100000 on the host).
+Environment=BEETSDIR=/data/beets
+EnvironmentFile=-/data/librarian/env
+ExecStart=/usr/bin/python3 /opt/beets/librarian.py
+# Then measure how any new songs sound (skipped quietly if the analyser isn't installed).
+ExecStart=-/bin/sh -c 'test -x /opt/analysis/bin/python3 && exec /opt/analysis/bin/python3 /opt/beets/analyze.py || true'
+Nice=10
+IOSchedulingClass=idle

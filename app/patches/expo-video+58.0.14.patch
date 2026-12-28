@@ -1,0 +1,165 @@
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoModule.kt b/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoModule.kt
+index c271134..5fc4075 100644
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoModule.kt
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoModule.kt
+@@ -435,6 +435,10 @@ private inline fun <reified T : VideoView> ViewDefinitionBuilder<T>.VideoViewCom
+   Prop("controllerAutoShow") { view: T, controllerAutoShow: Boolean? ->
+     view.controllerAutoShow = controllerAutoShow ?: true
+   }
++  // Twuanflix patch: keeps Media3's subtitles above the app's own controls (see VideoView.subtitleBottomInset).
++  Prop("subtitleBottomInset") { view: T, inset: Float? ->
++    view.subtitleBottomInset = inset ?: 0f
++  }
+   AsyncFunction("enterFullscreen") { view: T ->
+     view.enterFullscreen()
+   }.runOnQueue(Queues.MAIN)
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoView.kt b/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoView.kt
+index bc00806..3e38a14 100644
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoView.kt
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/VideoView.kt
+@@ -108,8 +108,11 @@ open class VideoView(context: Context, appContext: AppContext, useTextureView: B
+       } else {
+         playerView.setShutterBackgroundColor(Color.TRANSPARENT)
+       }
+-      applySurfaceViewVisibility()
++      // Twuanflix patch: store the value first. applySurfaceViewVisibility() reads this property, so with
++      // the old order `useExoShutter = true` left the surface at alpha 0 (and the picture black) until
++      // expo's own first-frame event, which never comes while the surface's shape differs from the video's.
+       field = value
++      applySurfaceViewVisibility()
+     }
+ 
+   var autoEnterPiP: Boolean by IgnoreSameSet(false) { new, _ ->
+@@ -182,6 +185,51 @@ open class VideoView(context: Context, appContext: AppContext, useTextureView: B
+       }
+     }
+ 
++  /**
++   * Twuanflix patch. The space (dp, from this view's bottom edge) the subtitles must stay above, e.g. while
++   * the app draws its own controls there; 0 puts them back where Media3 draws them. The subtitle view gets
++   * bottom padding only for the part of it that reaches into that space (the picture may be letterboxed),
++   * so every cue, including positioned SSA/ASS ones, is laid out in the area above.
++   */
++  var subtitleBottomInset: Float = 0f
++    set(value) {
++      field = value
++      applySubtitleBottomInset()
++    }
++
++  private fun applySubtitleBottomInset() {
++    val subtitleView = playerView.subtitleView ?: return
++    var pad = 0
++    if (subtitleBottomInset > 0f && height > 0 && subtitleView.height > 0) {
++      // The subtitle view's bottom edge in this view's coordinates.
++      var bottomEdge = subtitleView.height
++      var v: View = subtitleView
++      while (v !== this) {
++        bottomEdge += v.top
++        v = v.parent as? View ?: return
++      }
++      val limit = height - (subtitleBottomInset * resources.displayMetrics.density).toInt()
++      pad = (bottomEdge - limit).coerceIn(0, subtitleView.height / 2)
++    }
++    if (subtitleView.paddingBottom != pad) {
++      subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, pad)
++    }
++  }
++
++  /**
++   * Twuanflix patch. Measures and lays out this view and the player's content frame again, even when the
++   * size React Native gave this view hasn't changed. Media3 sets the picture's shape on the content frame
++   * and asks for a layout; under React Native that request can stop before it reaches this view, and the
++   * picture then stays stretched over the whole view (seen on Android TV with a 2:1 video).
++   */
++  fun forceRelayout() {
++    // The content frame (Media3's AspectRatioFrameLayout) is the video surface's parent.
++    (playerView.videoSurfaceView?.parent as? View)?.forceLayout()
++    playerView.forceLayout()
++    forceLayout()
++    mLayoutRunnable.run()
++  }
++
+   private val mLayoutRunnable = Runnable {
+     measure(
+       MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+@@ -354,6 +402,8 @@ open class VideoView(context: Context, appContext: AppContext, useTextureView: B
+ 
+     pipParams = pipParams.copy(rectHint = calculateRectHint(playerView))
+     playerView.setTimeBarInteractive(videoPlayer?.requiresLinearPlayback ?: true)
++    // Twuanflix patch: the picture's frame (and so the subtitle view) may have moved.
++    applySubtitleBottomInset()
+   }
+ 
+   override fun onAttachedToWindow() {
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/FirstFrameEventGenerator.kt b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/FirstFrameEventGenerator.kt
+index 0b73db8..b0e4b2d 100644
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/FirstFrameEventGenerator.kt
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/FirstFrameEventGenerator.kt
+@@ -4,6 +4,7 @@ import androidx.annotation.MainThread
+ import androidx.annotation.OptIn
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.Player
++import androidx.media3.common.VideoSize
+ import androidx.media3.common.util.UnstableApi
+ import expo.modules.kotlin.AppContext
+ import expo.modules.video.VideoView
+@@ -56,9 +57,21 @@ internal class FirstFrameEventGenerator(
+       maybeCallOnFirstFrameRendered()
+     } else {
+       hasPendingOnFirstFrame = true
++      relayoutCurrentView()
+     }
+   }
+ 
++  // Twuanflix patch: the video's size is known (or changed). PlayerView sets the new shape on its content
++  // frame from this same event; lay the view out again once it has (see VideoView.forceRelayout).
++  override fun onVideoSizeChanged(videoSize: VideoSize) {
++    relayoutCurrentView()
++  }
++
++  private fun relayoutCurrentView() {
++    val view = currentViewReference.get() ?: return
++    view.post { view.forceRelayout() }
++  }
++
+   override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+     hasSentFirstFrameForCurrentMediaItem = false
+     super.onMediaItemTransition(mediaItem, reason)
+diff --git a/node_modules/expo-video/build/VideoView.types.d.ts b/node_modules/expo-video/build/VideoView.types.d.ts
+index f2970f5..f74147f 100644
+--- a/node_modules/expo-video/build/VideoView.types.d.ts
++++ b/node_modules/expo-video/build/VideoView.types.d.ts
+@@ -141,6 +141,14 @@ export interface VideoViewProps extends ViewProps {
+      * @default false
+      */
+     useExoShutter?: boolean;
++    /**
++     * Twuanflix patch: keeps the video's own subtitles above this many dp from the view's bottom edge
++     * (e.g. while the app shows its controls there). `0` puts them back in Media3's normal place.
++     *
++     * @platform android
++     * @default 0
++     */
++    subtitleBottomInset?: number;
+     /**
+      * Determines whether the native controls are shown automatically when playback starts, pauses, or ends.
+      * When `false`, the controls won't appear automatically, but can still be shown by tapping the view. This is
+diff --git a/node_modules/expo-video/src/VideoView.types.ts b/node_modules/expo-video/src/VideoView.types.ts
+index 0602ad6..0a4b15d 100644
+--- a/node_modules/expo-video/src/VideoView.types.ts
++++ b/node_modules/expo-video/src/VideoView.types.ts
+@@ -160,6 +160,14 @@ export interface VideoViewProps extends ViewProps {
+    * @default false
+    */
+   useExoShutter?: boolean;
++  /**
++   * Twuanflix patch: keeps the video's own subtitles above this many dp from the view's bottom edge
++   * (e.g. while the app shows its controls there). `0` puts them back in Media3's normal place.
++   *
++   * @platform android
++   * @default 0
++   */
++  subtitleBottomInset?: number;
+ 
+   /**
+    * Determines whether the native controls are shown automatically when playback starts, pauses, or ends.

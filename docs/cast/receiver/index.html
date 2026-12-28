@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tailfin</title>
+<style>
+  body { margin: 0; background: #0B0B0F; }
+  cast-media-player {
+    --background-color: #0B0B0F;
+    --splash-image: none;
+    --logo-image: none;
+    --theme-hue: 258;
+    --progress-color: #8B7CFF;
+  }
+</style>
+<script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body>
+<cast-media-player></cast-media-player>
+<script>
+(function () {
+  var NS = "urn:x-cast:app.tailfin";
+  var VERSION = 1;
+  var context = cast.framework.CastReceiverContext.getInstance();
+  var player = context.getPlayerManager();
+
+  // Why the TV gave up, for the phone's error report: codes only, never an address.
+  function tell(message) {
+    try {
+      message.v = VERSION;
+      context.sendCustomMessage(NS, undefined, message);
+    } catch (e) {}
+  }
+  player.addEventListener(cast.framework.events.EventType.ERROR, function (e) {
+    var shaka = e && e.error && typeof e.error === 'object' ? e.error.shakaErrorCode : undefined;
+    tell({
+      type: 'error',
+      code: e ? e.detailedErrorCode : undefined,
+      reason: e ? e.reason : undefined,
+      shaka: typeof shaka === 'number' ? shaka : undefined
+    });
+  });
+
+  // "Who is there?" from the phone as it connects: this is the page, not the TV app, so music comes as
+  // Google's media queue (the TV app answers the same question itself and takes the queue as messages).
+  if (typeof context.addCustomMessageListener === 'function') {
+    context.addCustomMessageListener(NS, function (e) {
+      try {
+        if (e && e.data && e.data.type === 'hello?') context.sendCustomMessage(NS, e.senderId, { type: 'hello', app: 'page', v: VERSION });
+      } catch (err) {}
+    });
+  }
+
+  var options = new cast.framework.CastReceiverOptions();
+  options.useShakaForHls = true;
+  var namespaces = {};
+  namespaces[NS] = cast.framework.system.MessageType.JSON;
+  options.customNamespaces = namespaces;
+  context.start(options);
+})();
+</script>
+</body>
+</html>

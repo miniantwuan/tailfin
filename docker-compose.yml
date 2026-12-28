@@ -1,0 +1,12 @@
+# Add this service to the compose file you already use for Jellyfin / *arr,
+# or run it on its own and point the URLs in .env at your existing services.
+services:
+  twuanflix:
+    build: ./server
+    container_name: twuanflix
+    env_file: ./server/.env
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./twuanflix-data:/data
+    restart: unless-stopped

@@ -1,0 +1,19 @@
+[Unit]
+Description=Tailfin beets helper: read-only beets lookups for the admin page
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as root inside this unprivileged LXC, like the librarian: beets' files belong to root here.
+Environment=BEETSDIR=/data/beets
+# The same file as the librarian: TWUANFLIX_URL and LIBRARIAN_TOKEN.
+EnvironmentFile=/data/librarian/env
+ExecStart=/usr/bin/python3 /opt/beets/agent.py
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

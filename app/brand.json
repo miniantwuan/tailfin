@@ -1,0 +1,9 @@
+{
+  "name": "Tailfin",
+  "slug": "twuanflix",
+  "scheme": "tailfin",
+  "iosBundleId": "com.miniantwuan.tailfin",
+  "androidPackage": "com.miniantwuan.tailfin",
+  "privacyUrl": "https://miniantwuan.github.io/tailfin/PRIVACY",
+  "castAppId": "C28BC159"
+}

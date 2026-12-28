@@ -1,0 +1,44 @@
+// The TV app's side of "Cast Connect": a cast from the phone's video player opens the TV app instead of a
+// web receiver (docs/DECISIONS.md 2026-12-25; JS contract in app/src/tv/lib/castReceiver.ts).
+//
+// Two source sets with the same class names, chosen by the Gradle property tailfin.castReceiver, which only
+// the TV config writes and only when a Cast app ID is set (app/app.config.js, withCastReceiver):
+//   - src/tv:   the real receiver, with Google's Cast TV library.
+//   - src/stub: every function a no-op and isAvailable() false, with no Google dependency. This is what the
+//               phone app gets, so it gains nothing from this module.
+// Expo's autolinking lists Package classes from both folders by name, so both must keep the same names.
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.tailfincastreceiver'
+version = '1.0.0'
+
+def castReceiver = (findProperty('tailfin.castReceiver') ?: 'false').toString() == 'true'
+
+android {
+  namespace "expo.modules.tailfincastreceiver"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+    // Google's library already keeps options providers; this makes sure of ours whatever that library does.
+    if (castReceiver) consumerProguardFiles 'proguard-rules.pro'
+  }
+  sourceSets {
+    main {
+      java.srcDirs += castReceiver ? 'src/tv/java' : 'src/stub/java'
+    }
+  }
+}
+
+dependencies {
+  if (castReceiver) {
+    // The pair Google's Android TV receiver guide names (read 2026-12-25); cast-tv itself asks for cast 21.5.0+.
+    implementation 'com.google.android.gms:play-services-cast-tv:21.1.1'
+    implementation 'com.google.android.gms:play-services-cast:23.0.0'
+    // MediaSessionCompat (the token Cast reads the player's state from) and the app-wide foreground signal.
+    implementation 'androidx.media:media:1.7.0'
+    implementation 'androidx.lifecycle:lifecycle-process:2.6.2'
+  }
+}

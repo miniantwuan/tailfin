@@ -1,0 +1,12 @@
+node_modules
+dist
+data
+.env
+twuanflix-data
+.expo
+/app/ios
+/app/android
+.preview
+__pycache__/
+# Gradle output of the local native modules (a local Android build writes it)
+/app/modules/*/android/build/

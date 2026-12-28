@@ -1,0 +1,16 @@
+// Android half of the app's local Expo module (see ../expo-module.config.json and app/src/lib/files.ts).
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.twuanflixfiles'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.twuanflixfiles"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}

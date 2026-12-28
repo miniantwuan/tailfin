@@ -1,0 +1,60 @@
+# beets settings for the Tailfin library tidy-up (runs in its own LXC; see docs/LIBRARIAN.md).
+#
+# Ground rules:
+# - Files are never copied, moved or renamed: Lidarr and Jellyfin track them by path.
+# - Tags go to beets' database first. Files only change when `apply.sh` runs `beet write`,
+#   after the owner has read the dry-run report.
+
+directory: /music
+library: /data/beets/library.db
+
+# Use the ORIGINAL release date for year/month/day, not the re-release beets matched
+# (otherwise All Eyez on Me shows 2005 instead of 1996).
+original_date: yes
+
+import:
+  copy: no
+  move: no
+  write: no          # dry run: database only. apply.sh writes files later.
+  incremental: yes   # skip folders already processed
+  quiet: yes         # never stop to ask
+  quiet_fallback: skip   # unsure matches are skipped and listed in the log, never guessed
+  resume: no
+  log: /data/report/import-log.txt
+  duplicate_action: keep
+
+plugins:
+  - musicbrainz
+  - ftintitle
+
+musicbrainz:
+  # MusicBrainz asks for at most about one request per second; beets follows that.
+  ratelimit: 1
+  https: yes
+
+match:
+  # Only accept close matches automatically (beets' default is 0.04; lower is stricter).
+  strong_rec_thresh: 0.04
+  # When several editions match, prefer the original year, then US/worldwide digital or CD releases.
+  preferred:
+    countries: ['US', 'XW', 'GB|UK']
+    media: ['Digital Media|File', 'CD']
+    original_year: yes
+  # Never match video releases.
+  ignored_media: ['Data CD', 'DVD', 'DVD-Video', 'Blu-ray', 'HD-DVD', 'VCD', 'SVCD', 'UMD', 'VHS']
+
+# No genre plugin. lastgenre was removed on 2026-12-20: Last.fm has refused every read without a paid
+# Pro key since 2026-12-01, and with `force: yes` the plugin then wrote EMPTY genres over whatever the
+# files had (every album imported from 2026-12-03 on lost its genre tag). Genres are decided by the
+# Tailfin server (server/src/genreBook.ts: corrections, album tags, MusicBrainz), so beets leaves the
+# files' genre tags alone.
+
+# Keep the main artist as the artist ("2Pac") and put featured artists back in the title
+# ("Outlaw (feat. Dramacydal)"). Without this, MusicBrainz credits become ARTIST = "2Pac feat. Dramacydal",
+# and Jellyfin (default settings) creates a separate artist with that whole name.
+ftintitle:
+  auto: yes
+  drop: no
+  format: "(feat. {})"
+  keep_in_artist: no
+  preserve_album_artist: yes

@@ -1,0 +1,4 @@
+# GitHub Pages settings for the public repository (Settings > Pages > Deploy from a branch > main, /docs).
+# The privacy policy is then served at https://<account>.github.io/<repository>/PRIVACY
+title: Tailfin
+description: A media client for your own Jellyfin server

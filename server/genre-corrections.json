@@ -1,0 +1,22 @@
+{
+  "_help": "Owner's genre fixes for artists and albums whose tags are wrong. Family keys: soundtrack, holiday, chill, metal, rock, latin, hiphop, indie, punk, pop, rnb, electronic, jazz, country, classical, reggae, other (see src/genres.ts). An album entry beats an artist entry, which beats the tags. Names ignore case and punctuation. \"aliases\": another spelling of an artist → the artist's real name as Jellyfin shows it; the alias then counts as that artist everywhere (taste, DJ, mixes, radio, Shuffle all). Restart the server after editing.",
+  "artists": {
+    "Turnstile": "punk",
+    "PRESIDENT": "indie",
+    "blackbear": "hiphop",
+    "Drake": "hiphop",
+    "Future": "hiphop"
+  },
+  "albums": [
+    {
+      "_note": "PLACEHOLDER: put blackbear's newest album name in \"album\" exactly as Jellyfin shows it. Skipped (with a log line) while empty.",
+      "artist": "blackbear",
+      "album": "",
+      "family": "punk"
+    }
+  ],
+  "aliases": {
+    "'N Sync": "*NSYNC",
+    "George Strai": "George Strait"
+  }
+}
